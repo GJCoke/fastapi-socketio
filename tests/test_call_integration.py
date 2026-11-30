@@ -1,12 +1,19 @@
 """Integration tests for cross-instance call (requires Redis)."""
 import asyncio
+import os
+import socket
+from contextlib import suppress
+from uuid import uuid4
+
 import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
+import socketio
+import uvicorn
 from fastapi_sio_di import AsyncServer
 from fastapi_sio_di.manager import AsyncRedisCallManager
 
-REDIS_URL = "redis://localhost:6379/0"
+REDIS_URL = os.getenv("FASTAPI_SIO_DI_TEST_REDIS_URL", "redis://localhost:6379/0")
 
 pytestmark = pytest.mark.asyncio
 
@@ -15,16 +22,17 @@ pytestmark = pytest.mark.asyncio
 async def skip_without_redis():
     """Skip integration tests if Redis is not available."""
     try:
-        r = aioredis.from_url(REDIS_URL)
-        await r.ping()
-        await r.aclose()
-    except Exception:
+        async with aioredis.from_url(REDIS_URL, socket_connect_timeout=1, socket_timeout=1) as redis:
+            await redis.ping()
+    except (OSError, aioredis.RedisError) as exc:
+        if "FASTAPI_SIO_DI_TEST_REDIS_URL" in os.environ:
+            pytest.fail(f"Configured Redis unavailable: {type(exc).__name__}")
         pytest.skip("Redis not available")
 
 
 def _create_server(manager):
     """Create an AsyncServer with the given manager."""
-    server = AsyncServer(client_manager=manager)
+    server = AsyncServer(async_mode="asgi", client_manager=manager)
     return server
 
 
@@ -37,10 +45,11 @@ async def two_servers():
     server_b = _create_server(mgr_b)
     yield server_a, server_b
     # Cleanup
-    if mgr_a.redis:
-        await mgr_a.redis.aclose()
-    if mgr_b.redis:
-        await mgr_b.redis.aclose()
+    for manager in (mgr_a, mgr_b):
+        if manager.pubsub is not None:
+            await manager.pubsub.aclose()
+        if manager.redis is not None:
+            await manager.redis.aclose()
 
 
 class TestCrossInstanceCallIntegration:
@@ -72,7 +81,7 @@ class TestCrossInstanceCallIntegration:
         result = await mgr_a.redis.blpop(key, timeout=5)
         assert result is not None
         unpacked = mgr_a._unpack_result(result[1])
-        assert unpacked == ("hello from client",)
+        assert unpacked == "hello from client"
 
     @pytest.mark.asyncio
     async def test_blpop_timeout(self, two_servers):
@@ -115,8 +124,8 @@ class TestCrossInstanceCallIntegration:
         r1 = await mgr_a.redis.blpop(key_1, timeout=5)
         r2 = await mgr_a.redis.blpop(key_2, timeout=5)
 
-        assert mgr_a._unpack_result(r1[1]) == ("result-1",)
-        assert mgr_a._unpack_result(r2[1]) == ("result-2",)
+        assert mgr_a._unpack_result(r1[1]) == "result-1"
+        assert mgr_a._unpack_result(r2[1]) == "result-2"
 
     @pytest.mark.asyncio
     async def test_key_expires_after_ttl(self, two_servers):
@@ -172,4 +181,88 @@ class TestHighConcurrency:
         results = await asyncio.gather(*[blpop_one(k, i) for i, k in enumerate(keys)])
 
         for idx, val in results:
-            assert val == (f"resp-{idx}",)
+            assert val == f"resp-{idx}"
+
+
+async def _wait_until(predicate, timeout=5):
+    async def poll():
+        while not await predicate():
+            await asyncio.sleep(0.02)
+
+    await asyncio.wait_for(poll(), timeout=timeout)
+
+
+async def test_call_reaches_client_connected_to_another_instance(two_servers):
+    """Exercise Socket.IO -> Redis Pub/Sub -> client ACK -> Redis BLPOP."""
+    sender, receiver = two_servers
+    manager = receiver.manager
+    channel = f"test-real-call-{uuid4().hex}"
+    sender.manager.channel = manager.channel = channel
+
+    @receiver.event
+    async def connect(sid, environ, auth):
+        return True
+
+    client = socketio.AsyncClient(reconnection=False)
+
+    @client.on("request_ack")
+    async def request_ack(kind):
+        if kind == "single":
+            return {"value": "ack"}
+        if kind == "multiple":
+            return ("ack", 42)
+        return None
+
+    @client.on("echo_args")
+    async def echo_args(*args):
+        return {"args": list(args)}
+
+    app = socketio.ASGIApp(receiver)
+    web = uvicorn.Server(uvicorn.Config(app, lifespan="off", ws="wsproto", access_log=False, timeout_graceful_shutdown=2))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        web_task = asyncio.create_task(web.serve(sockets=[listener]))
+
+        async def started():
+            if web_task.done():
+                await web_task
+                pytest.fail("Socket.IO ASGI server exited before startup")
+            return web.started
+
+        try:
+            await _wait_until(started)
+            await client.connect(f"http://127.0.0.1:{port}", transports=["websocket"])
+            sid = client.get_sid("/")
+            assert sid is not None
+            assert manager.is_connected(sid, "/")
+            assert not sender.manager.is_connected(sid, "/")
+
+            async with aioredis.from_url(REDIS_URL) as redis:
+                async def subscribed():
+                    return dict(await redis.pubsub_numsub(channel)).get(channel.encode(), 0) >= 1
+
+                await _wait_until(subscribed)
+
+            for kind, expected in (("empty", None), ("single", {"value": "ack"}), ("multiple", ("ack", 42))):
+                assert await receiver.call("request_ack", kind, to=sid, timeout=3) == expected
+                assert await sender.call("request_ack", kind, to=sid, timeout=3) == expected
+
+            for data, args in ((["a", "b"], [["a", "b"]]), (("a", "b"), ["a", "b"])):
+                assert await receiver.call("echo_args", data, to=sid, timeout=3) == {"args": args}
+                assert await sender.call("echo_args", data, to=sid, timeout=3) == {"args": args}
+
+            with pytest.raises(TimeoutError):
+                await sender.call("request_ack", "single", to="missing-sid", timeout=1)
+        finally:
+            try:
+                if client.connected:
+                    await asyncio.wait_for(client.disconnect(), timeout=3)
+            finally:
+                web.should_exit = True
+                await asyncio.wait_for(web_task, timeout=5)
+                if task := getattr(manager, "thread", None):
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                await receiver.shutdown()

@@ -1,6 +1,6 @@
 <div align="center">
   <h1>FastAPI-SIO-DI</h1>
-  <span>English | <a href="./docs/README-CN.md">中文</a></span>
+  <span>English | <a href="https://github.com/GJCoke/fastapi-socketio/blob/main/docs/README-CN.md">中文</a></span>
 </div>
 
 [![PyPI](https://img.shields.io/pypi/v/fastapi-sio-di.svg)](https://pypi.org/project/fastapi-sio-di/)
@@ -65,18 +65,19 @@ async def handle_chat(
     user=Depends(get_current_user),
 ):
     print(f"Message from {user['username']}: {data.text}")
-    return Reply(text=f"Echo: {data.text}", from_user=user["username"])
+    return Reply(text=f"Echo: {data.text}", from_user=user["username"]).model_dump(mode="json")
 
 
 # 5. Enable interactive docs and admin UI
-sio.setup_docs(app, title="My Socket.IO API", version="1.0.0")
+sio.setup_docs(app, path="/sio/docs", title="My Socket.IO API", version="1.0.0")
 sio.instrument({"username": "admin", "password": "secret"})
 ```
 
-Run with:
+Save the example as `main.py` and install the ASGI server separately:
 
 ```bash
-uvicorn main:app
+python -m pip install "uvicorn[standard]"
+python -m uvicorn main:app
 ```
 
 Then open:
@@ -108,7 +109,7 @@ async def handle(sid: SID, data: MyModel, db=Depends(get_db)):
     ...
 ```
 
-The `response_model` parameter enables return-value serialization and appears in the generated docs schema.
+The `response_model` parameter describes the response in the generated docs schema. When returning a Pydantic model as a Socket.IO acknowledgement, return `model_dump(mode="json")`.
 
 #### `sio.setup_docs(app, path, title, version)`
 
