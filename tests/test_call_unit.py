@@ -1,6 +1,10 @@
 """Unit tests for cross-instance call functionality."""
-import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import msgpack
+import pytest
+
+from fastapi_sio_di import AsyncServer
 from fastapi_sio_di.exceptions import CallError
 from fastapi_sio_di.manager import AsyncRedisCallManager
 
@@ -65,7 +69,7 @@ class TestResultSerialization:
         mgr = AsyncRedisCallManager.__new__(AsyncRedisCallManager)
         payload = msgpack.packb({"status": "ok", "data": ["world"]})
         result = mgr._unpack_result(payload)
-        assert result == ("world",)
+        assert result == "world"
 
     def test_unpack_success_multiple_args(self):
         mgr = AsyncRedisCallManager.__new__(AsyncRedisCallManager)
@@ -85,9 +89,6 @@ class TestResultSerialization:
         with pytest.raises(CallError) as exc_info:
             mgr._unpack_result(payload)
         assert exc_info.value.code == "no_ack"
-
-
-from unittest.mock import AsyncMock, MagicMock, patch
 
 
 class TestEmitWithCallId:
@@ -178,9 +179,6 @@ class TestHandleCallEmit:
         assert call_args[1]["callback"] is not None  # callback registered
 
 
-from fastapi_sio_di import AsyncServer
-
-
 class TestServerCallLocalShortCircuit:
     @pytest.mark.asyncio
     async def test_local_sid_uses_super_call(self):
@@ -214,12 +212,9 @@ class TestServerCallCrossInstance:
     async def test_cross_instance_call_flow(self):
         """Full cross-instance call: emit_with_call_id + BLPOP."""
         server = AsyncServer()
-        mgr = MagicMock(spec=AsyncRedisCallManager)
-        mgr.is_connected = MagicMock(return_value=False)
+        mgr = AsyncRedisCallManager()
+        mgr.connected = True
         mgr.host_id = "host-a"
-        mgr._call_counter = 0
-        mgr._generate_call_id = AsyncRedisCallManager._generate_call_id.__get__(mgr)
-        mgr._unpack_result = AsyncRedisCallManager._unpack_result.__get__(mgr)
         mgr._emit_with_call_id = AsyncMock()
 
         packed = msgpack.packb({"status": "ok", "data": ["response_data"]})
@@ -230,7 +225,7 @@ class TestServerCallCrossInstance:
 
         result = await server.call("get_info", data="req", to="remote-sid", timeout=10)
 
-        assert result == ("response_data",)
+        assert result == "response_data"
         mgr._emit_with_call_id.assert_called_once()
         mgr.redis.blpop.assert_called_once_with("sio:call:host-a:1", timeout=10)
 
@@ -238,11 +233,9 @@ class TestServerCallCrossInstance:
     async def test_cross_instance_call_timeout(self):
         """BLPOP returns None -> TimeoutError."""
         server = AsyncServer()
-        mgr = MagicMock(spec=AsyncRedisCallManager)
-        mgr.is_connected = MagicMock(return_value=False)
+        mgr = AsyncRedisCallManager()
+        mgr.connected = True
         mgr.host_id = "host-a"
-        mgr._call_counter = 0
-        mgr._generate_call_id = AsyncRedisCallManager._generate_call_id.__get__(mgr)
         mgr._emit_with_call_id = AsyncMock()
         mgr.redis = AsyncMock()
         mgr.redis.blpop = AsyncMock(return_value=None)
@@ -256,12 +249,9 @@ class TestServerCallCrossInstance:
     async def test_cross_instance_call_error_response(self):
         """Error response from remote -> CallError."""
         server = AsyncServer()
-        mgr = MagicMock(spec=AsyncRedisCallManager)
-        mgr.is_connected = MagicMock(return_value=False)
+        mgr = AsyncRedisCallManager()
+        mgr.connected = True
         mgr.host_id = "host-a"
-        mgr._call_counter = 0
-        mgr._generate_call_id = AsyncRedisCallManager._generate_call_id.__get__(mgr)
-        mgr._unpack_result = AsyncRedisCallManager._unpack_result.__get__(mgr)
         mgr._emit_with_call_id = AsyncMock()
 
         packed = msgpack.packb({"status": "error", "code": "no_ack", "message": "client did not acknowledge"})

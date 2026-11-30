@@ -65,18 +65,19 @@ async def handle_chat(
     user=Depends(get_current_user),
 ):
     print(f"收到消息来自 {user['username']}: {data.text}")
-    return Reply(text=f"Echo: {data.text}", from_user=user["username"])
+    return Reply(text=f"Echo: {data.text}", from_user=user["username"]).model_dump(mode="json")
 
 
 # 5. 启用交互式文档和 Admin UI
-sio.setup_docs(app, title="My Socket.IO API", version="1.0.0")
+sio.setup_docs(app, path="/sio/docs", title="My Socket.IO API", version="1.0.0")
 sio.instrument({"username": "admin", "password": "secret"})
 ```
 
-运行：
+将示例保存为 `main.py`，并单独安装 ASGI 服务器：
 
 ```bash
-uvicorn main:app
+python -m pip install "uvicorn[standard]"
+python -m uvicorn main:app
 ```
 
 然后打开：
@@ -108,7 +109,7 @@ async def handle(sid: SID, data: MyModel, db=Depends(get_db)):
     ...
 ```
 
-`response_model` 参数启用返回值序列化，并出现在生成的文档 schema 中。
+参数 `response_model` 用于在文档中声明响应结构。将 Pydantic 模型用作 Socket.IO 回执时，请返回 `model_dump(mode="json")`。
 
 #### `sio.setup_docs(app, path, title, version)`
 

@@ -1,12 +1,19 @@
 [project]
 name = "fastapi-sio-di"
-version = "0.6.2"
+version = "0.6.3"
 description = "FastAPI-SIO-DI is a library tailored for integrating Socket.IO with FastAPI. It allows you to develop real-time WebSocket applications using the familiar FastAPI style (Dependency Injection, Pydantic models)."
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "fastapi>=0.128.0",
+    "pydantic>=2.7.0",
     "python-socketio>=5.16.1",
     "msgpack>=1.0.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/GJCoke/fastapi-socketio"
+Issues = "https://github.com/GJCoke/fastapi-socketio/issues"
 
 [project.optional-dependencies]
 redis = [
@@ -15,8 +22,8 @@ redis = [
 
 [dependency-groups]
 dev = [
-    "fastapi>=0.128.0",
     "uvicorn>=0.40.0",
+    "python-socketio[asyncio_client]>=5.16.1",
     "ruff>=0.15.9",
     "ty>=0.0.28",
     "pytest>=9.0.2",

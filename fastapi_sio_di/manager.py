@@ -41,7 +41,8 @@ class AsyncRedisCallManager(AsyncRedisManager):
     def _unpack_result(self, raw: bytes):
         """Deserialize a call result from msgpack bytes.
 
-        Returns the ACK args as a tuple, or raises CallError on error.
+        Match Socket.IO call(): no arguments return None, one returns the value,
+        and multiple return a tuple. Raise CallError on error.
         """
         result = msgpack.unpackb(raw, raw=False)
         if result["status"] == "error":
@@ -56,10 +57,9 @@ class AsyncRedisCallManager(AsyncRedisManager):
     async def _emit_with_call_id(self, event: str, data, namespace: str,
                                   room: str, call_id: str, timeout: int):
         """Publish a call_emit message to the pub/sub channel."""
-        if isinstance(data, tuple):
-            data = list(data)
-        elif not isinstance(data, list):
-            data = [data]
+        # Socket.IO expands tuples into multiple arguments but sends a list
+        # as one argument. Keep that distinction in the JSON envelope.
+        data = list(data) if isinstance(data, tuple) else [data]
         message = {
             'method': 'call_emit',
             'event': event,
